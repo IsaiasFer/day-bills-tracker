@@ -9,17 +9,27 @@ interface ExpenseListProps {
   expenses: Expense[];
   onDelete: (id: string) => void;
   onEdit: (expense: Expense) => void;
+  onAdd?: () => void;
 }
 
 import { CATEGORY_CONFIG, SUB_CATEGORY_CONFIG } from '@/lib/constants';
 
-export function ExpenseList({ expenses, onDelete, onEdit }: ExpenseListProps) {
+export function ExpenseList({ expenses, onDelete, onEdit, onAdd }: ExpenseListProps) {
   if (expenses.length === 0) {
     return (
       <div className="text-center py-12 text-gray-500 bg-gray-50 rounded-lg border border-dashed border-gray-300">
         <Package className="mx-auto h-12 w-12 text-gray-400 mb-3" />
         <p className="text-lg font-medium text-gray-600">No hay gastos registrados</p>
-        <p className="text-sm text-gray-400">Agrega un gasto para verlo aquí</p>
+        <p className="text-sm text-gray-400 mb-4">Agrega un gasto para verlo aquí</p>
+        {onAdd && (
+          <button
+            type="button"
+            onClick={onAdd}
+            className="min-h-[44px] px-5 py-2.5 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700"
+          >
+            Agregar primer gasto
+          </button>
+        )}
       </div>
     );
   }

@@ -1,15 +1,18 @@
 'use client';
 
 import { ExpenseSummary } from '@/types/expense';
+import { BudgetProgress } from '@/types/budget';
 import { formatCurrency, formatDateDisplay } from '@/lib/utils';
 import { CATEGORY_SUB_CATEGORIES, SUB_CATEGORY_CONFIG } from '@/lib/constants';
+import { BudgetProgressBars } from '@/components/BudgetSettings';
 import { UtensilsCrossed, Bus, Package, TrendingUp } from 'lucide-react';
 
 interface SummaryPanelProps {
   summary: ExpenseSummary;
+  budgetProgress?: BudgetProgress[];
 }
 
-export function SummaryPanel({ summary }: SummaryPanelProps) {
+export function SummaryPanel({ summary, budgetProgress = [] }: SummaryPanelProps) {
   const categories = [
     {
       key: 'food' as const,
@@ -82,9 +85,12 @@ export function SummaryPanel({ summary }: SummaryPanelProps) {
               <div className="mb-2">
                 <div className="w-full bg-gray-200 rounded-full h-2">
                   <div
-                    className={`h-2 rounded-full ${category.bgColor.replace('50', '500')}`}
+                    className={`h-2 rounded-full ${
+                      category.key === 'food' ? 'bg-green-500' :
+                      category.key === 'transport' ? 'bg-blue-500' : 'bg-purple-500'
+                    }`}
                     style={{ width: `${percentage}%` }}
-                  ></div>
+                  />
                 </div>
               </div>
 
@@ -120,6 +126,8 @@ export function SummaryPanel({ summary }: SummaryPanelProps) {
           );
         })}
       </div>
+
+      {budgetProgress.length > 0 && <BudgetProgressBars progress={budgetProgress} />}
     </div>
   );
 }

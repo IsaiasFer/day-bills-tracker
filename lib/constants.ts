@@ -99,3 +99,24 @@ export const CATEGORY_SUB_CATEGORIES: Partial<Record<ExpenseCategory, SubCategor
 };
 
 export const EXPENSES_COLLECTION = 'expenses';
+
+/** Static Tailwind classes for calendar dots (avoids dynamic purge issues) */
+export const EXPENSE_DOT_CLASSES: Record<string, string> = {
+  food: 'bg-green-500',
+  transport: 'bg-blue-500',
+  other: 'bg-purple-500',
+  saeta: 'bg-blue-600',
+  didi: 'bg-orange-500',
+  uber: 'bg-gray-800',
+  pedidos_ya: 'bg-red-500',
+  rappi: 'bg-orange-400',
+  homemade: 'bg-green-600',
+  bought: 'bg-yellow-500',
+};
+
+export function getExpenseDotClass(category: ExpenseCategory, subCategory?: SubCategory): string {
+  if (subCategory && EXPENSE_DOT_CLASSES[subCategory]) {
+    return EXPENSE_DOT_CLASSES[subCategory];
+  }
+  return EXPENSE_DOT_CLASSES[category] || 'bg-gray-400';
+}

@@ -72,3 +72,46 @@ export function formatDate(date: Date): string {
 export function formatDateDisplay(date: Date): string {
   return format(date, 'dd/MM/yyyy');
 }
+
+export function groupExpensesByDate(expenses: Expense[]): Map<string, Expense[]> {
+  const map = new Map<string, Expense[]>();
+  expenses.forEach((expense) => {
+    const key = formatDate(expense.date);
+    const list = map.get(key) || [];
+    list.push(expense);
+    map.set(key, list);
+  });
+  return map;
+}
+
+export function getExpensesForDay(
+  expensesByDate: Map<string, Expense[]>,
+  date: Date
+): Expense[] {
+  return expensesByDate.get(formatDate(date)) || [];
+}
+
+export function getDayTotal(
+  expensesByDate: Map<string, Expense[]>,
+  date: Date
+): number {
+  return getExpensesForDay(expensesByDate, date).reduce((s, e) => s + e.amount, 0);
+}
+
+export function computeBudgetProgress(
+  budgets: import('@/types/budget').Budget[],
+  summary: ExpenseSummary
+): import('@/types/budget').BudgetProgress[] {
+  return budgets.map((budget) => {
+    const spent =
+      budget.category === 'total'
+        ? summary.total
+        : summary.byCategory[budget.category as keyof typeof summary.byCategory] || 0;
+    const percentage = budget.amount > 0 ? (spent / budget.amount) * 100 : 0;
+    const remaining = Math.max(0, budget.amount - spent);
+    let status: 'ok' | 'warning' | 'exceeded' = 'ok';
+    if (percentage >= 100) status = 'exceeded';
+    else if (percentage >= budget.alertThreshold) status = 'warning';
+    return { budget, spent, percentage, remaining, status };
+  });
+}

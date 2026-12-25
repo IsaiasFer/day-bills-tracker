@@ -1,36 +1,62 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Expense, ExpenseCategory, SubCategory } from '@/types/expense';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import dynamic from 'next/dynamic';
+import { Expense, ExpenseCategory, SubCategory, ViewMode } from '@/types/expense';
+import { Budget } from '@/types/budget';
 import { expenseService } from '@/lib/expenseService';
-import { calculateExpenseSummary, getMonthDateRange } from '@/lib/utils';
+import { budgetService } from '@/lib/budgetService';
+import {
+  calculateExpenseSummary,
+  getMonthDateRange,
+  groupExpensesByDate,
+  getExpensesForDay,
+  computeBudgetProgress,
+} from '@/lib/utils';
+import { buildAnalytics, getAnalyticsDateRange } from '@/lib/analyticsService';
+import { generateInsights, getBudgetRemainingMessage } from '@/lib/recommendationEngine';
 import { CalendarView } from '@/components/CalendarView';
 import { ExpenseForm } from '@/components/ExpenseForm';
 import { ExpenseList } from '@/components/ExpenseList';
 import { SummaryPanel } from '@/components/SummaryPanel';
+import { MobileNav, MobileTab } from '@/components/MobileNav';
+import { ConfirmDialog, AlertBanner } from '@/components/ConfirmDialog';
+import { BudgetSettings } from '@/components/BudgetSettings';
+import { InsightsPanel } from '@/components/InsightsPanel';
+import { CalendarSkeleton, ExpenseListSkeleton, SummarySkeleton } from '@/components/LoadingSkeleton';
 import { Plus, Wallet } from 'lucide-react';
 import { startOfMonth, endOfMonth } from 'date-fns';
 import { useAuth } from '@/context/AuthContext';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 
+const AnalyticsPanel = dynamic(
+  () => import('@/components/analytics/AnalyticsPanel').then((m) => m.AnalyticsPanel),
+  { loading: () => <div className="h-48 bg-gray-100 rounded-xl animate-pulse" /> }
+);
+
 export default function Home() {
   const { user, loading: authLoading, logout } = useAuth();
   const router = useRouter();
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [analyticsExpenses, setAnalyticsExpenses] = useState<Expense[]>([]);
+  const [budgets, setBudgets] = useState<Budget[]>([]);
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [showExpenseForm, setShowExpenseForm] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | undefined>();
   const [loading, setLoading] = useState(true);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [mobileTab, setMobileTab] = useState<MobileTab>('calendar');
+  const [viewMode, setViewMode] = useState<ViewMode>('month');
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [dismissedAlerts, setDismissedAlerts] = useState<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!authLoading && !user) {
-      router.push('/login');
-    }
+    if (!authLoading && !user) router.push('/login');
   }, [user, authLoading, router]);
 
-  const loadExpenses = async () => {
+  const loadExpenses = useCallback(async () => {
     if (!user) return;
     try {
       setLoading(true);
@@ -43,14 +69,83 @@ export default function Home() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user, currentMonth]);
+
+  const loadBudgets = useCallback(async () => {
+    if (!user) return;
+    try {
+      const data = await budgetService.getBudgets(user.uid);
+      setBudgets(data);
+    } catch (error) {
+      console.error('Error loading budgets:', error);
+    }
+  }, [user]);
+
+  const loadAnalyticsExpenses = useCallback(async () => {
+    if (!user) return;
+    try {
+      setAnalyticsLoading(true);
+      const { start, end } = getAnalyticsDateRange(currentMonth, 6);
+      const data = await expenseService.getExpensesByDateRange(start, end, user.uid);
+      setAnalyticsExpenses(data);
+    } catch (error) {
+      console.error('Error loading analytics:', error);
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, [user, currentMonth]);
 
   useEffect(() => {
     if (user) {
       loadExpenses();
+      loadBudgets();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentMonth, user]);
+  }, [user, loadExpenses, loadBudgets]);
+
+  useEffect(() => {
+    if (user && mobileTab === 'analytics') {
+      loadAnalyticsExpenses();
+    }
+  }, [user, mobileTab, loadAnalyticsExpenses]);
+
+  const expensesByDate = useMemo(() => groupExpensesByDate(expenses), [expenses]);
+
+  const dayExpenses = useMemo(
+    () => getExpensesForDay(expensesByDate, selectedDate),
+    [expensesByDate, selectedDate]
+  );
+
+  const monthRange = useMemo(() => getMonthDateRange(currentMonth), [currentMonth]);
+
+  const summary = useMemo(
+    () => calculateExpenseSummary(expenses, monthRange.start, monthRange.end),
+    [expenses, monthRange]
+  );
+
+  const budgetProgress = useMemo(
+    () => computeBudgetProgress(budgets, summary),
+    [budgets, summary]
+  );
+
+  const insights = useMemo(
+    () => generateInsights(expenses, currentMonth, budgetProgress),
+    [expenses, currentMonth, budgetProgress]
+  );
+
+  const analyticsData = useMemo(
+    () => buildAnalytics(analyticsExpenses.length > 0 ? analyticsExpenses : expenses, currentMonth, viewMode),
+    [analyticsExpenses, expenses, currentMonth, viewMode]
+  );
+
+  const activeAlerts = budgetProgress.filter(
+    (bp) => (bp.status === 'warning' || bp.status === 'exceeded') &&
+      !dismissedAlerts.has(bp.budget.category)
+  );
+
+  const openAddForm = useCallback(() => {
+    setEditingExpense(undefined);
+    setShowExpenseForm(true);
+  }, []);
 
   const handleAddExpense = async (
     category: ExpenseCategory,
@@ -66,7 +161,6 @@ export default function Home() {
 
     try {
       if (editingExpense) {
-        // Update existing expense
         await expenseService.updateExpense(editingExpense.id, {
           category,
           amount,
@@ -77,9 +171,10 @@ export default function Home() {
         });
         toast.success('Gasto actualizado correctamente');
       } else {
-        // Add new expense
         await expenseService.addExpense(selectedDate, category, amount, user.uid, title, description, subCategory);
         toast.success('Gasto agregado correctamente');
+        const msg = getBudgetRemainingMessage(category, budgetProgress);
+        if (msg) toast.info(msg, { duration: 4000 });
       }
       await loadExpenses();
       setShowExpenseForm(false);
@@ -91,18 +186,20 @@ export default function Home() {
   };
 
   const handleDeleteExpense = async (id: string) => {
-    // For a better UX, we could use a custom dialog, but native confirm is acceptable for now.
-    // Alternatively, we could delete immediately and offer an "Undo" toast.
-    // Using native confirm for simplicity as per plan, but replacing alerts with toast.
-    if (confirm('¿Estás seguro de que quieres eliminar este gasto?')) {
-      try {
-        await expenseService.deleteExpense(id);
-        await loadExpenses();
-        toast.success('Gasto eliminado');
-      } catch (error) {
-        console.error('Error deleting expense:', error);
-        toast.error('Error al eliminar el gasto');
-      }
+    setDeleteId(id);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteId) return;
+    try {
+      await expenseService.deleteExpense(deleteId);
+      await loadExpenses();
+      toast.success('Gasto eliminado');
+    } catch (error) {
+      console.error('Error deleting expense:', error);
+      toast.error('Error al eliminar el gasto');
+    } finally {
+      setDeleteId(null);
     }
   };
 
@@ -110,18 +207,6 @@ export default function Home() {
     setEditingExpense(expense);
     setSelectedDate(new Date(expense.date));
     setShowExpenseForm(true);
-  };
-
-  const handleMonthChange = (date: Date) => {
-    setCurrentMonth(date);
-  };
-
-  const handleLogout = async () => {
-    try {
-      await logout();
-    } catch (error) {
-      console.error('Error logging out:', error);
-    }
   };
 
   if (authLoading || !user) {
@@ -132,83 +217,158 @@ export default function Home() {
     );
   }
 
-  const dayExpenses = expenses.filter((expense) => {
-    const expenseDate = new Date(expense.date);
-    return (
-      expenseDate.getDate() === selectedDate.getDate() &&
-      expenseDate.getMonth() === selectedDate.getMonth() &&
-      expenseDate.getFullYear() === selectedDate.getFullYear()
-    );
-  });
+  const calendarSection = loading ? (
+    <CalendarSkeleton />
+  ) : (
+    <CalendarView
+      expensesByDate={expensesByDate}
+      selectedDate={selectedDate}
+      onDateSelect={setSelectedDate}
+      onMonthChange={setCurrentMonth}
+      currentMonth={currentMonth}
+    />
+  );
 
-  const monthRange = getMonthDateRange(currentMonth);
-  const summary = calculateExpenseSummary(expenses, monthRange.start, monthRange.end);
+  const expensesSection = (
+    <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 md:p-6">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+        <h2 className="text-lg md:text-xl font-bold text-gray-800">
+          <span className="block text-sm font-normal text-gray-500 mb-1">Gastos del día</span>
+          {selectedDate.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })}
+        </h2>
+        <button
+          type="button"
+          onClick={openAddForm}
+          className="hidden md:flex w-full sm:w-auto min-h-[44px] items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+        >
+          <Plus size={20} />
+          <span className="font-medium">Agregar Gasto</span>
+        </button>
+      </div>
+      {loading ? (
+        <ExpenseListSkeleton />
+      ) : (
+        <ExpenseList
+          expenses={dayExpenses}
+          onDelete={handleDeleteExpense}
+          onEdit={handleEditExpense}
+          onAdd={openAddForm}
+        />
+      )}
+    </div>
+  );
+
+  const summarySection = loading ? (
+    <SummarySkeleton />
+  ) : (
+    <SummaryPanel summary={summary} budgetProgress={budgetProgress} />
+  );
+
+  const analyticsSection = (
+    <div className="space-y-4">
+      <InsightsPanel insights={insights} />
+      <AnalyticsPanel
+        data={analyticsData}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        loading={analyticsLoading && mobileTab === 'analytics'}
+      />
+    </div>
+  );
+
+  const profileSection = (
+    <div className="space-y-4">
+      <BudgetSettings userId={user.uid} budgets={budgets} onBudgetsChange={loadBudgets} />
+      <div className="bg-white rounded-xl border border-gray-100 p-4">
+        <p className="text-sm text-gray-600 mb-2">Sesión</p>
+        <p className="font-medium text-gray-900">{user.displayName}</p>
+        <p className="text-sm text-gray-500">{user.email}</p>
+        <button
+          type="button"
+          onClick={logout}
+          className="mt-4 min-h-[44px] w-full px-4 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50"
+        >
+          Cerrar sesión
+        </button>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <header className="bg-blue-600 text-white shadow-lg sticky top-0 z-10">
-        <div className="max-w-7xl mx-auto px-4 py-4 md:py-6">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 md:gap-0">
+    <div className="min-h-screen bg-gray-50 pb-nav-safe">
+      <header className="bg-blue-600 text-white shadow-lg sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 py-3 md:py-5">
+          <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="bg-white/10 p-2 rounded-lg">
-                <Wallet className="w-6 h-6 md:w-8 md:h-8" />
+                <Wallet className="w-6 h-6" />
               </div>
-              <h1 className="text-xl md:text-3xl font-bold tracking-tight">Control de Gastos</h1>
+              <h1 className="text-lg md:text-2xl font-bold">Control de Gastos</h1>
             </div>
-            <div className="flex items-center justify-between md:justify-end gap-4">
-              <span className="text-sm opacity-90 font-medium">Hola, {user.displayName?.split(' ')[0]}</span>
-              <button
-                onClick={handleLogout}
-                className="text-sm bg-white/10 hover:bg-white/20 px-4 py-2 rounded-full transition-all duration-200 backdrop-blur-sm font-medium border border-white/10"
-              >
-                Cerrar Sesión
-              </button>
-            </div>
+            <span className="hidden md:inline text-sm opacity-90">
+              Hola, {user.displayName?.split(' ')[0]}
+            </span>
           </div>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-3 md:px-4 py-6 md:py-8 pb-24 md:pb-8">
-        {loading ? (
-          <div className="flex flex-col items-center justify-center py-20 animate-pulse">
-            <div className="w-12 h-12 bg-gray-200 rounded-full mb-4"></div>
-            <div className="h-4 bg-gray-200 rounded w-32"></div>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 md:gap-6">
-            <div className="lg:col-span-2 space-y-4 md:space-y-6">
-              <CalendarView
-                expenses={expenses}
-                selectedDate={selectedDate}
-                onDateSelect={setSelectedDate}
-                onMonthChange={handleMonthChange}
-                currentMonth={currentMonth}
-              />
+      {activeAlerts.length > 0 && (
+        <div className="max-w-7xl mx-auto px-3 md:px-4 pt-3 space-y-2">
+          {activeAlerts.map((bp) => (
+            <AlertBanner
+              key={bp.budget.category}
+              variant={bp.status === 'exceeded' ? 'error' : 'warning'}
+              message={
+                bp.status === 'exceeded'
+                  ? `Superaste el presupuesto de ${bp.budget.category === 'total' ? 'total' : bp.budget.category} (${bp.percentage.toFixed(0)}%)`
+                  : `Llevás el ${bp.percentage.toFixed(0)}% del presupuesto de ${bp.budget.category === 'total' ? 'total' : bp.budget.category}`
+              }
+              onDismiss={() =>
+                setDismissedAlerts((s) => new Set(s).add(bp.budget.category))
+              }
+            />
+          ))}
+        </div>
+      )}
 
-              <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 md:p-6">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
-                  <h2 className="text-lg md:text-xl font-bold text-gray-800">
-                    <span className="block text-sm font-normal text-gray-500 mb-1">Gastos del día</span>
-                    {selectedDate.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })}
-                  </h2>
-                  <button
-                    onClick={() => setShowExpenseForm(true)}
-                    className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 active:bg-blue-800 transition-all shadow-sm hover:shadow-md"
-                  >
-                    <Plus size={20} />
-                    <span className="font-medium">Agregar Gasto</span>
-                  </button>
-                </div>
-                <ExpenseList expenses={dayExpenses} onDelete={handleDeleteExpense} onEdit={handleEditExpense} />
-              </div>
-            </div>
+      <main className="max-w-7xl mx-auto px-3 md:px-4 py-4 md:py-6">
+        {/* Mobile: tab views */}
+        <div className="lg:hidden space-y-4">
+          {mobileTab === 'calendar' && (
+            <>
+              {calendarSection}
+              {!loading && insights.length > 0 && <InsightsPanel insights={insights} compact />}
+            </>
+          )}
+          {mobileTab === 'expenses' && expensesSection}
+          {mobileTab === 'analytics' && analyticsSection}
+          {mobileTab === 'profile' && profileSection}
+        </div>
 
-            <div className="order-first lg:order-last">
-              <SummaryPanel summary={summary} />
-            </div>
+        {/* Desktop: grid layout */}
+        <div className="hidden lg:grid grid-cols-3 gap-6">
+          <div className="col-span-2 space-y-6">
+            {calendarSection}
+            {expensesSection}
           </div>
-        )}
+          <div className="space-y-6">
+            {summarySection}
+            <InsightsPanel insights={insights} compact />
+          </div>
+        </div>
       </main>
+
+      {/* FAB mobile */}
+      <button
+        type="button"
+        onClick={openAddForm}
+        className="lg:hidden fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-40 w-14 h-14 bg-blue-600 text-white rounded-full shadow-lg flex items-center justify-center hover:bg-blue-700 active:scale-95 transition-transform"
+        aria-label="Agregar gasto"
+      >
+        <Plus size={28} />
+      </button>
+
+      <MobileNav activeTab={mobileTab} onTabChange={setMobileTab} />
 
       {showExpenseForm && (
         <ExpenseForm
@@ -221,6 +381,15 @@ export default function Home() {
           editingExpense={editingExpense}
         />
       )}
+
+      <ConfirmDialog
+        open={deleteId !== null}
+        title="Eliminar gasto"
+        message="¿Estás seguro de que querés eliminar este gasto? Esta acción no se puede deshacer."
+        confirmLabel="Eliminar"
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleteId(null)}
+      />
     </div>
   );
 }
